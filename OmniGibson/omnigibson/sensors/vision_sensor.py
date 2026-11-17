@@ -137,6 +137,7 @@ class VisionSensor(BaseSensor):
         # Create variables that will be filled in later at runtime
         self._viewport = None  # Viewport from which to grab data
         self._annotators = None
+        self.rgb_observation_device = None  # Defaults to the physics device.
         self._render_product = None
         self._image_height = image_height  # used when viewport is not created
         self._image_width = image_width  # used when viewport is not created
@@ -305,7 +306,15 @@ class VisionSensor(BaseSensor):
             reordered_modalities = self._modalities
 
         for modality in reordered_modalities:
-            raw_obs = self._annotators[modality].get_data(device=og.sim.device)
+            observation_device = (
+                self.rgb_observation_device
+                if modality == "rgb" and self.rgb_observation_device is not None
+                else og.sim.device
+            )
+            raw_obs = self._annotators[modality].get_data(
+                device=observation_device,
+                do_array_copy=modality == "rgb" and observation_device.startswith("cuda"),
+            )
 
             if modality == "pointcloud":
                 # Pointcloud is a special case where we need to concatenate the point xyz coordinates with the rgb values
@@ -322,12 +331,12 @@ class VisionSensor(BaseSensor):
                 # Obs is either a dictionary of {"data":, ..., "info": ...} or a direct array
                 obs[modality] = raw_obs["data"] if isinstance(raw_obs, dict) else raw_obs
 
-            if og.sim.device == "cpu":
+            if observation_device == "cpu":
                 obs[modality] = self._preprocess_cpu_obs(obs[modality], modality)
-            elif "cuda" in og.sim.device:
+            elif "cuda" in observation_device:
                 obs[modality] = self._preprocess_gpu_obs(obs[modality], modality)
             else:
-                raise ValueError(f"Unsupported device {og.sim.device}")
+                raise ValueError(f"Unsupported device {observation_device}")
 
             if "seg_" in modality or "bbox_" in modality:
                 self._remap_modality(modality, obs, info, raw_obs)
@@ -340,6 +349,8 @@ class VisionSensor(BaseSensor):
         return th.from_numpy(obs) if "bbox_" not in modality else obs
 
     def _preprocess_gpu_obs(self, obs, modality):
+        if modality == "rgb":
+            return th.from_dlpack(obs)
         # All segmentation modalities return uint32 warp arrays on gpu, but PyTorch doesn't support it
         if "seg_" in modality:
             obs = obs.view(lazy.warp.int32)
