@@ -40,7 +40,7 @@ class Environment(gym.Env, GymObservable, Recreatable):
     Core environment class that handles loading scene, robot(s), and task, following OpenAI Gym interface.
     """
 
-    def __init__(self, configs, in_vec_env=False):
+    def __init__(self, configs, in_vec_env=False, *, defer_scene_import=False):
         """
         Args:
             configs (str or dict or list of str or dict): config_file path(s) or raw config dictionaries.
@@ -57,6 +57,8 @@ class Environment(gym.Env, GymObservable, Recreatable):
 
         # Store if we are part of a vec env
         self.in_vec_env = in_vec_env
+        if defer_scene_import and not in_vec_env:
+            raise ValueError("Deferred scene import requires a vector environment")
 
         # Convert config file(s) into a single parsed dict
         configs = configs if isinstance(configs, list) or isinstance(configs, tuple) else [configs]
@@ -121,7 +123,10 @@ class Environment(gym.Env, GymObservable, Recreatable):
         if "scene_graph" in self.config and self.config["scene_graph"] is not None:
             self._scene_graph_builder = SceneGraphBuilder(**self.config["scene_graph"])
 
-        # Load this environment
+        if defer_scene_import:
+            self._prepare_scene_for_import()
+            return
+
         self.load()
 
         # If we are not in a vec env, we can play ourselves. Otherwise we wait for the vec env to play.
@@ -226,10 +231,10 @@ class Environment(gym.Env, GymObservable, Recreatable):
 
         assert og.sim.is_stopped(), "Simulator must be stopped after loading tasks!"
 
-    def _load_scene(self):
-        """
-        Load the scene and robot specified in the config file.
-        """
+    def _prepare_scene_for_import(self):
+        """Resolve the environment configuration and construct its scene."""
+        self._loaded = False
+        self._load_variables()
         assert og.sim.is_stopped(), "Simulator must be stopped before loading scene!"
 
         # Create the scene from our scene config
@@ -239,8 +244,6 @@ class Environment(gym.Env, GymObservable, Recreatable):
             cfg=self.scene_config,
             cls_type_descriptor="scene",
         )
-        og.sim.import_scene(self._scene)
-        assert og.sim.is_stopped(), "Simulator must be stopped after loading scene!"
 
     def _load_robots(self):
         """
@@ -412,14 +415,13 @@ class Environment(gym.Env, GymObservable, Recreatable):
         """
         Load the scene and robot specified in the config file.
         """
-        # This environment is not loaded
-        self._loaded = False
+        self._prepare_scene_for_import()
+        og.sim.import_scene(self.scene)
+        self.load_scene_contents()
 
-        # Load config variables
-        self._load_variables()
-
-        # Load the scene, robots, and task
-        self._load_scene()
+    def load_scene_contents(self):
+        """Attach objects, robots, tasks and external sensors to the imported scene."""
+        assert og.sim.is_stopped() and self.scene.initialized
         self._load_objects()
         self._load_robots()
         self._load_task()
@@ -680,6 +682,11 @@ class Environment(gym.Env, GymObservable, Recreatable):
         """
         self._current_episode += 1
         self._current_step = 0
+
+    def reset_episode_progress(self):
+        """Start a new episode in an explicitly restored physical state."""
+        self.task.reset_episode_progress(self)
+        self._reset_variables()
 
     def reset(self, get_obs=True, **kwargs):
         """

@@ -215,6 +215,10 @@ class BaseTask(GymObservable, Registerable, metaclass=ABCMeta):
         # Reset the scene, agent, and variables
         self._reset_scene(env)
         self._reset_agent(env)
+        self.reset_episode_progress(env)
+
+    def reset_episode_progress(self, env):
+        """Reset reward and termination state for the current episode."""
         self._reset_variables(env)
 
         # Also reset all termination conditions and reward functions

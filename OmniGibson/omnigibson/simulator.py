@@ -895,41 +895,34 @@ def _launch_simulator(*args, **kwargs):
             self._camera_mover.print_info()
             return self._camera_mover
 
-        def import_scene(self, scene):
-            """
-            Import a scene into the simulator. A scene could be a synthetic one or a realistic Gibson Environment.
+        def import_scene(self, scene, *, scope_for_scene=nullcontext):
+            """Mount one scene or an ordered batch, then initialize them in one physics cycle."""
+            assert self.is_stopped(), "Simulator must be stopped while importing scenes!"
+            scenes = (scene,) if isinstance(scene, Scene) else tuple(scene)
+            if not scenes or not all(isinstance(item, Scene) for item in scenes):
+                raise ValueError("Expected one or more scenes")
+            if len(set(scenes)) != len(scenes) or any(item.loaded for item in scenes):
+                raise ValueError("Each scene must be distinct and unloaded")
 
-            Args:
-                scene (Scene): a scene object to load
-            """
-            assert self.is_stopped(), "Simulator must be stopped while importing a scene!"
-            assert isinstance(scene, Scene), "import_scene can only be called with Scene"
+            for item in scenes:
+                with scope_for_scene(item):
+                    self._last_scene_edge = item.load(
+                        idx=len(self.scenes),
+                        last_scene_edge=self._last_scene_edge,
+                        initial_scene_prim_z_offset=m.INITIAL_SCENE_PRIM_Z_OFFSET,
+                        scene_margin=m.SCENE_MARGIN,
+                    )
+                    self._scenes.append(item)
 
-            # Check that the scene is not already imported
-            if scene.loaded:
-                raise ValueError("Scene is already loaded!")
-
-            self._last_scene_edge = scene.load(
-                idx=len(self.scenes),
-                last_scene_edge=self._last_scene_edge,
-                initial_scene_prim_z_offset=m.INITIAL_SCENE_PRIM_Z_OFFSET,
-                scene_margin=m.SCENE_MARGIN,
-            )
-
-            # Load the scene.
-            self._scenes.append(scene)
-
-            # Make sure simulator is not running, then start it so that we can initialize the scene
-            assert self.is_stopped(), "Simulator must be stopped after importing a scene!"
-            self.play()
-
-            # Initialize the scene
-            scene.initialize()
-
-            # Need to one more step for particle systems to work
-            self.step()
-            self.stop()
-            log.info(f"Imported scene {scene.idx}.")
+            try:
+                self.play(scope_for_scene=scope_for_scene)
+                for item in scenes:
+                    with scope_for_scene(item):
+                        item.initialize()
+                self.step(scope_for_scene=scope_for_scene)
+            finally:
+                self.stop()
+            log.info("Imported %d scene(s).", len(scenes))
 
         # TODO: Remove this context manager and call _post_import_object directly since the objects
         # are already known when this is called.
@@ -1224,7 +1217,7 @@ def _launch_simulator(*args, **kwargs):
             ControllableObjectViewAPI.initialize_view()
 
         @with_profiler(name="_non_physics_step_profiler")
-        def _non_physics_step(self):
+        def _non_physics_step(self, scope_for_scene=nullcontext):
             """
             Complete any non-physics steps such as state updates.
             """
@@ -1248,7 +1241,8 @@ def _launch_simulator(*args, **kwargs):
                     scenes_modified = set()
                     for i in range(n_objects_to_initialize):
                         obj = self._objects_to_initialize[i]
-                        obj.initialize()
+                        with scope_for_scene(obj.scene):
+                            obj.initialize()
                         scenes_modified.add(obj.scene)
                         if len(obj.states.keys() & self.object_state_types_on_joint_break) > 0:
                             self._objects_require_joint_break_callback = True
@@ -1262,12 +1256,14 @@ def _launch_simulator(*args, **kwargs):
                     if gm.ENABLE_TRANSITION_RULES:
                         # Refresh the transition rules
                         for scene in scenes_modified:
-                            scene.transition_rule_api.refresh_all_rules()
+                            with scope_for_scene(scene):
+                                scene.transition_rule_api.refresh_all_rules()
 
                 # Update any system-related state
                 for scene in self.scenes:
-                    for system in scene.active_systems.values():
-                        system.update()
+                    with scope_for_scene(scene):
+                        for system in scene.active_systems.values():
+                            system.update()
 
                 # Propagate states if the feature is enabled
                 if gm.ENABLE_OBJECT_STATES:
@@ -1277,11 +1273,12 @@ def _launch_simulator(*args, **kwargs):
                             state_type.global_update()
                         if issubclass(state_type, UpdateStateMixin):
                             for scene in self.scenes:
-                                for obj in scene.get_objects_with_state(state_type):
-                                    # Update the state (object should already be initialized since
-                                    # this step will only occur after objects are initialized and sim
-                                    # is playing
-                                    obj.states[state_type].update()
+                                with scope_for_scene(scene):
+                                    for obj in scene.get_objects_with_state(state_type):
+                                        # Update the state (object should already be initialized since
+                                        # this step will only occur after objects are initialized and sim
+                                        # is playing
+                                        obj.states[state_type].update()
 
                     for scene in self.scenes:
                         for obj in scene.objects:
@@ -1292,9 +1289,10 @@ def _launch_simulator(*args, **kwargs):
                 # Possibly run transition rule step
                 if gm.ENABLE_TRANSITION_RULES:
                     for scene in self.scenes:
-                        scene.transition_rule_api.step()
+                        with scope_for_scene(scene):
+                            scene.transition_rule_api.step()
 
-        def play(self):
+        def play(self, *, scope_for_scene=nullcontext):
             if not self.is_playing():
                 # Track whether we're starting the simulator fresh -- i.e.: whether we were stopped previously
                 was_stopped = self.is_stopped()
@@ -1332,22 +1330,23 @@ def _launch_simulator(*args, **kwargs):
                     # We need to do this because for some reason omniverse exhibits strange behavior if we do certain
                     # operations immediately after playing; e.g.: syncing USD poses when fabric is enabled
                     for scene in self.scenes:
-                        for robot in scene.robots:
-                            if robot.initialized:
-                                robot.update_controller_mode()
-                                # TODO: Typically, robots should be initialized on the first play() call
-                                # Problem: In multi-environment setups, import_scene() for subsequent environments
-                                # calls play()+stop(), which prematurely triggers initialization before all environments
-                                # are loaded. This is a temporary workaround.
-                                robot.reset()
-                                robot.keep_still()
+                        with scope_for_scene(scene):
+                            for robot in scene.robots:
+                                if robot.initialized:
+                                    robot.update_controller_mode()
+                                    # TODO: Typically, robots should be initialized on the first play() call
+                                    # Problem: In multi-environment setups, import_scene() for subsequent environments
+                                    # calls play()+stop(), which prematurely triggers initialization before all environments
+                                    # are loaded. This is a temporary workaround.
+                                    robot.reset()
+                                    robot.keep_still()
 
-                        # Also refresh any transition rules that became stale while sim was stopped
-                        if gm.ENABLE_TRANSITION_RULES:
-                            scene.transition_rule_api.refresh_all_rules()
+                            # Also refresh any transition rules that became stale while sim was stopped
+                            if gm.ENABLE_TRANSITION_RULES:
+                                scene.transition_rule_api.refresh_all_rules()
 
                 # Additionally run non physics things
-                self._non_physics_step()
+                self._non_physics_step(scope_for_scene)
 
             # Run all callbacks
             for callback in self._callbacks_on_play.values():
@@ -1382,7 +1381,7 @@ def _launch_simulator(*args, **kwargs):
             return int(n_physics_timesteps_per_render)
 
         @with_profiler(name="_step_profiler")
-        def step(self):
+        def step(self, *, scope_for_scene=nullcontext):
             """
             Step the simulation at self.get_sim_step_dt() rate
             """
@@ -1416,7 +1415,7 @@ def _launch_simulator(*args, **kwargs):
                 self._in_sim_lifecycle -= 1
 
             # Additionally run non physics things
-            self._non_physics_step()
+            self._non_physics_step(scope_for_scene)
 
             # TODO (eric): After stage changes (e.g. pose, texture change), it will take two _sim_context.step(render=True) for
             #  the result to propagate to the rendering. We could have called _sim_context.render() here but it will introduce
