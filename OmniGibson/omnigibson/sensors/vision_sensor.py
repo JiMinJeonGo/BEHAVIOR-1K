@@ -264,9 +264,7 @@ class VisionSensor(BaseSensor):
         self.horizontal_aperture = self._load_config["horizontal_aperture"]
         self.clipping_range = self._load_config["clipping_range"]
 
-        # Requires 4 render updates to propagate changes
-        for i in range(4):
-            og.sim.render()
+        og.sim.request_sensor_warmup()
 
     def _initialize(self):
         # Run super first
@@ -276,8 +274,7 @@ class VisionSensor(BaseSensor):
 
         # Initialize sensors
         self.initialize_sensors(names=self._modalities)
-        for _ in range(4):
-            og.sim.render()
+        og.sim.request_sensor_warmup()
 
     def initialize_sensors(self, names):
         """Initializes a raw sensor in the simulation.
@@ -293,6 +290,7 @@ class VisionSensor(BaseSensor):
     def _get_obs(self):
         # Make sure we're initialized
         assert self.initialized, "Cannot grab vision observations without first initializing this VisionSensor!"
+        og.sim.flush_sensor_warmup()
 
         # Run super first to grab any upstream obs
         obs, info = super()._get_obs()
@@ -704,6 +702,7 @@ class VisionSensor(BaseSensor):
             for _ in range(4):
                 og.sim.render()
         # Grab and return the parameters
+        og.sim.flush_sensor_warmup()
         return self._annotators["camera_params"].get_data()
 
     @property

@@ -427,10 +427,13 @@ class Environment(gym.Env, GymObservable, Recreatable):
         self._load_task()
         self._load_external_sensors()
 
-    def post_play_load(self):
+    def post_play_load(self, *, defer_episode_reset=False):
         """Complete loading tasks that require the simulator to be playing."""
         # Run any additional task post-loading behavior
-        self.task.post_play_load(env=self)
+        if defer_episode_reset:
+            self.task.post_play_load(env=self, reset_scene=False)
+        else:
+            self.task.post_play_load(env=self)
 
         # Save the state for objects from load_robots / load_objects / load_task
         self.scene.update_initial_file()
@@ -439,7 +442,8 @@ class Environment(gym.Env, GymObservable, Recreatable):
         self.load_observation_space()
         self._load_action_space()
 
-        self.reset()
+        if not defer_episode_reset:
+            self.reset()
 
         # Start the scene graph builder
         if self._scene_graph_builder:

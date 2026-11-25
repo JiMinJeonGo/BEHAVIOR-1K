@@ -452,6 +452,7 @@ def _launch_simulator(*args, **kwargs):
             self._viewer_camera = None
             self._camera_mover = None
             self._render_on_step = True
+            self._pending_sensor_warmup = None
             self.currently_stepping = (
                 False  # Whether we are currently in a physics step lifecycle, including pre-and-post-step callbacks.
             )
@@ -980,6 +981,9 @@ def _launch_simulator(*args, **kwargs):
                 objs (Iterable[USDObject]): list of objects to add
                 scenes (Iterable[BaseScene]): list of scenes corresponding to each object to load
             """
+            objs = tuple(objs)
+            if not objs:
+                return
             with self.adding_objects(objs=objs):
                 for obj, scene in zip(objs, scenes):
                     scene.add_object(obj, _batched_call=True)
@@ -1077,6 +1081,9 @@ def _launch_simulator(*args, **kwargs):
             Args:
                 objs (Iterable[USDObject]): list of objects to remove
             """
+            objs = tuple(objs)
+            if not objs:
+                return
             with self.removing_objects(objs=objs):
                 for obj in objs:
                     obj.scene.remove_object(obj, _batched_call=True)
@@ -1162,6 +1169,37 @@ def _launch_simulator(*args, **kwargs):
                 self._sim_context.render()
             finally:
                 self._in_sim_lifecycle -= 1
+
+        def request_sensor_warmup(self, frames=4):
+            """Propagate camera or annotator changes, sharing renders within a batch."""
+            if self._pending_sensor_warmup is None:
+                for _ in range(frames):
+                    self.render()
+            else:
+                self._pending_sensor_warmup = max(self._pending_sensor_warmup, frames)
+
+        def flush_sensor_warmup(self):
+            """Complete pending renders before a sensor observation is read."""
+            frames = self._pending_sensor_warmup
+            if frames:
+                self._pending_sensor_warmup = 0
+                for _ in range(frames):
+                    self.render()
+
+        @contextlib.contextmanager
+        def batch_sensor_warmup(self):
+            """Combine camera warmup requests within one loading phase."""
+            previous = self._pending_sensor_warmup
+            self._pending_sensor_warmup = 0
+            try:
+                yield
+            except BaseException:
+                self._pending_sensor_warmup = previous
+                raise
+            else:
+                frames = self._pending_sensor_warmup
+                self._pending_sensor_warmup = previous
+                self.request_sensor_warmup(frames)
 
         def _refresh_physics_sim_view(self):
             self._in_sim_lifecycle += 1

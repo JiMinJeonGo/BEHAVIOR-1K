@@ -124,7 +124,7 @@ class BaseTask(GymObservable, Registerable, metaclass=ABCMeta):
         # We're now initialized
         self._loaded = True
 
-    def post_play_load(self, env):
+    def post_play_load(self, env, *, reset_scene=True):
         """
         Complete any loading tasks that require the simulator to be playing
 
@@ -132,7 +132,8 @@ class BaseTask(GymObservable, Registerable, metaclass=ABCMeta):
             env (Environment): environment instance
         """
         # Reset the scene to its initial stored configuration by default
-        env.scene.reset(hard=False)
+        if reset_scene:
+            env.scene.reset(hard=False)
 
         # Compute the low dimensional observation dimension
         obs = self.get_obs(env=env, flatten_low_dim=False)
