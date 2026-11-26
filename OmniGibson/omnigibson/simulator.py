@@ -455,6 +455,7 @@ def _launch_simulator(*args, **kwargs):
             self._render_on_step = True
             self._pending_sensor_warmup = None
             self._stage_timer = nullcontext
+            self._prepared_robot_assets = {}
             self.currently_stepping = (
                 False  # Whether we are currently in a physics step lifecycle, including pre-and-post-step callbacks.
             )
@@ -1512,15 +1513,18 @@ def _launch_simulator(*args, **kwargs):
                 # Only do this if we're not in the warmup phase
                 if not lazy.isaacsim.core.simulation_manager.SimulationManager._warmup_needed:
                     # Batch-step all controller groups (computes control and writes to Isaac buffer)
-                    ControllerView.step_all()
+                    with self.measure_stage("controller_step"):
+                        ControllerView.step_all()
 
                     # Per-robot post-step: override frozen gripper positions, handle assisted grasping
-                    for scene in self.scenes:
-                        for robot in scene.robots:
-                            robot.post_step()
+                    with self.measure_stage("robot_post_step"):
+                        for scene in self.scenes:
+                            for robot in scene.robots:
+                                robot.post_step()
 
                     # Flush the controls from the ControllableObjectViewAPI
-                    ControllableObjectViewAPI.flush_control()
+                    with self.measure_stage("control_flush"):
+                        ControllableObjectViewAPI.flush_control()
 
                 self.currently_in_isaac_step = True
             except Exception as e:
@@ -2059,6 +2063,7 @@ def _launch_simulator(*args, **kwargs):
 
             # Clear all controller groups so robots re-register on next load
             ControllerView.clear()
+            self._prepared_robot_assets.clear()
 
             # Disable the USD guard - we don't care anymore
             self._disable_usd_guard()

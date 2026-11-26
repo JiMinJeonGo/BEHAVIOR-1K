@@ -1,5 +1,6 @@
 import os
 from copy import deepcopy
+from dataclasses import dataclass
 import math
 import torch as th
 from functools import cached_property
@@ -92,6 +93,16 @@ AG_MODES = {
     "sticky",
 }
 GraspingPoint = namedtuple("GraspingPoint", ["link_name", "position"])  # link_name (str), position (x,y,z tuple)
+
+
+@dataclass(frozen=True)
+class _PreparedRobotUsdAsset:
+    """Prepared articulation asset and its resolved per-robot loading settings."""
+
+    usd_path: str
+    scale: tuple[float, float, float] | None
+    kinematic_only: bool
+
 
 # Sentinel written before each grasping-arm block in the serialized state tensor. Should be:
 #   - Larger than the max UUID (10^8 - 1 = 99,999,999) to avoid false positives on UUID values
@@ -491,6 +502,38 @@ class Robot(USDObject, GymObservable):
             if eef_def and eef_def.model:
                 return eef_def.model
         return self.model
+
+    @cached_property
+    def _robot_usd_preparation_parameters(self):
+        """Keep the requested settings before articulation preparation resolves auto values."""
+        scale = self._load_config.get("scale")
+        if scale is not None:
+            scale = tuple(th.as_tensor(scale, dtype=th.float32).expand(3).tolist())
+        return (
+            type(self), self._usd_path, self._encrypted, self.fixed_base, scale,
+            self._load_config.get("kinematic_only"), self._load_config.get("self_collisions", False),
+        )
+
+    def _preapply_articulation_root(self, usd_path):
+        """Reuse prepared robot USDs within the current simulator."""
+        parameters = self._robot_usd_preparation_parameters
+        simulator = og.sim
+        if simulator is None:
+            return super()._preapply_articulation_root(usd_path)
+        prepared = simulator._prepared_robot_assets.get(parameters)
+        if prepared is None:
+            with simulator.measure_stage("robot_articulation_prepare"):
+                prepared_path = super()._preapply_articulation_root(usd_path)
+            scale = self._load_config.get("scale")
+            prepared = _PreparedRobotUsdAsset(
+                prepared_path,
+                None if scale is None else tuple(scale.tolist()),
+                self._load_config["kinematic_only"],
+            )
+            simulator._prepared_robot_assets[parameters] = prepared
+        self._load_config["scale"] = None if prepared.scale is None else th.tensor(prepared.scale, dtype=th.float32)
+        self._load_config["kinematic_only"] = prepared.kinematic_only
+        return prepared.usd_path
 
     def load(self, scene):
         # Run super first
@@ -3183,10 +3226,14 @@ class Robot(USDObject, GymObservable):
 
         arm = self.default_arm if arm == "default" else arm
 
-        candidates_set, robot_contact_links = self._find_gripper_contacts(arm=arm)
+        with og.sim.measure_stage("assisted_grasp_contacts"):
+            candidates_set, robot_contact_links = self._find_gripper_contacts(arm=arm)
+        if not candidates_set:
+            return None
         # If we're using assisted grasping, we further filter candidates via ray-casting
         if self.grasping_mode == "assisted":
-            candidates_set_raycast = self._find_gripper_raycast_collisions(arm=arm)
+            with og.sim.measure_stage("assisted_grasp_raycast"):
+                candidates_set_raycast = self._find_gripper_raycast_collisions(arm=arm)
             candidates_set = candidates_set.intersection(candidates_set_raycast)
 
         # Immediately return if there are no valid candidates

@@ -40,12 +40,12 @@ class RigidDynamicPrim(RigidPrim):
 
     def _post_load(self):
         # Make sure it's set to be a rigid body (not kinematic)
-        if not self.is_attribute_valid("physics:kinematicEnabled"):
-            self.create_attribute("physics:kinematicEnabled", False)
-        if not self.is_attribute_valid("physics:rigidBodyEnabled"):
-            self.create_attribute("physics:rigidBodyEnabled", True)
-        self.set_attribute("physics:kinematicEnabled", False)
-        self.set_attribute("physics:rigidBodyEnabled", True)
+        with og.sim.editing_usd():
+            for name, value in (("physics:kinematicEnabled", False), ("physics:rigidBodyEnabled", True)):
+                attribute = self._prim.GetAttribute(name)
+                if not attribute.IsValid():
+                    attribute = self._prim.CreateAttribute(name, lazy.pxr.Sdf.ValueTypeNames.Bool)
+                attribute.Set(value)
 
         # Create the rigid prim view
         # Import now to avoid too-eager load of Omni classes due to inheritance

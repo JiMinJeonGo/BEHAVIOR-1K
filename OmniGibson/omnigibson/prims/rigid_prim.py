@@ -196,10 +196,11 @@ class RigidPrim(XFormPrim):
         _find_geom_prims(self._prim)
 
         # Set default contact/rest offsets on all PhysxCollisionAPIs
-        with og.sim.editing_usd():
-            for api in self._physx_collision_apis:
-                api.GetContactOffsetAttr().Set(m.DEFAULT_CONTACT_OFFSET)
-                api.GetRestOffsetAttr().Set(m.DEFAULT_REST_OFFSET)
+        if self._physx_collision_apis:
+            with og.sim.editing_usd():
+                for api in self._physx_collision_apis:
+                    api.GetContactOffsetAttr().Set(m.DEFAULT_CONTACT_OFFSET)
+                    api.GetRestOffsetAttr().Set(m.DEFAULT_REST_OFFSET)
 
         coms, vols = [], []
         for prim, is_collision in geom_prims:
@@ -258,6 +259,8 @@ class RigidPrim(XFormPrim):
         """
         Enable collisions for all collision meshes owned by this RigidPrim
         """
+        if len(self._collision_apis) == 0:
+            return
         with og.sim.editing_usd():
             for collision_api in self._collision_apis:
                 collision_api.GetCollisionEnabledAttr().Set(True)
@@ -266,6 +269,8 @@ class RigidPrim(XFormPrim):
         """
         Disable collisions for all collision meshes owned by this RigidPrim
         """
+        if len(self._collision_apis) == 0:
+            return
         with og.sim.editing_usd():
             for collision_api in self._collision_apis:
                 collision_api.GetCollisionEnabledAttr().Set(False)
@@ -278,6 +283,8 @@ class RigidPrim(XFormPrim):
             offset (float): Contact offset of a collision shape. Allowed range [maximum(0, rest_offset), 0].
                             Default value is -inf, means default is picked by simulation based on the shape extent.
         """
+        if len(self._physx_collision_apis) == 0:
+            return
         with og.sim.editing_usd():
             for api in self._physx_collision_apis:
                 api.GetContactOffsetAttr().Set(offset)
@@ -290,6 +297,8 @@ class RigidPrim(XFormPrim):
             offset (float): Rest offset of a collision shape. Allowed range [-max_float, contact_offset.
                             Default value is -inf, means default is picked by simulation. For rigid bodies its zero.
         """
+        if len(self._physx_collision_apis) == 0:
+            return
         with og.sim.editing_usd():
             for api in self._physx_collision_apis:
                 api.GetRestOffsetAttr().Set(offset)
@@ -301,6 +310,8 @@ class RigidPrim(XFormPrim):
         Args:
             radius (float): radius of the contact patch used to apply torsional friction. Allowed range [0, max_float].
         """
+        if len(self._physx_collision_apis) == 0:
+            return
         with og.sim.editing_usd():
             for api in self._physx_collision_apis:
                 api.GetTorsionalPatchRadiusAttr().Set(radius)
@@ -313,6 +324,8 @@ class RigidPrim(XFormPrim):
             radius (float): minimum radius of the contact patch used to apply torsional friction.
                             Allowed range [0, max_float].
         """
+        if len(self._physx_collision_apis) == 0:
+            return
         with og.sim.editing_usd():
             for api in self._physx_collision_apis:
                 api.GetMinTorsionalPatchRadiusAttr().Set(radius)

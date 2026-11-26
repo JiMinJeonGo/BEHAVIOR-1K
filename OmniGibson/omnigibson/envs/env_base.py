@@ -595,12 +595,13 @@ class Environment(gym.Env, GymObservable, Recreatable):
         for robot in self.robots:
             robot.apply_action(action_dict[robot.name])
 
-    def _post_step(self, action, *, include_visual_obs=True):
-        """Apply the post-sim-step part of an environment step, i.e. grab observations and return the step results."""
-        # Grab observations
-        stage = "observation_read_visual" if include_visual_obs else "observation_read_nonvisual"
-        with og.sim.measure_stage(stage):
-            obs, obs_info = self.get_obs(include_visual_obs=include_visual_obs)
+    def _post_step(self, action, *, get_obs=True, include_visual_obs=True):
+        """Update the task and step results, optionally reading observations. Skipped observations are None."""
+        obs, obs_info = None, {}
+        if get_obs:
+            stage = "observation_read_visual" if include_visual_obs else "observation_read_nonvisual"
+            with og.sim.measure_stage(stage):
+                obs, obs_info = self.get_obs(include_visual_obs=include_visual_obs)
 
         # Step the scene graph builder if necessary
         if self._scene_graph_builder is not None:
