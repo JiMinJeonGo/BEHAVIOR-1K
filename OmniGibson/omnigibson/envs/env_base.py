@@ -422,10 +422,14 @@ class Environment(gym.Env, GymObservable, Recreatable):
     def load_scene_contents(self):
         """Attach objects, robots, tasks and external sensors to the imported scene."""
         assert og.sim.is_stopped() and self.scene.initialized
-        self._load_objects()
-        self._load_robots()
-        self._load_task()
-        self._load_external_sensors()
+        with og.sim.measure_stage("additional_objects_load"):
+            self._load_objects()
+        with og.sim.measure_stage("robot_load"):
+            self._load_robots()
+        with og.sim.measure_stage("task_load"):
+            self._load_task()
+        with og.sim.measure_stage("external_sensors_load"):
+            self._load_external_sensors()
 
     def post_play_load(self, *, defer_episode_reset=False):
         """Complete loading tasks that require the simulator to be playing."""
@@ -594,14 +598,18 @@ class Environment(gym.Env, GymObservable, Recreatable):
     def _post_step(self, action, *, include_visual_obs=True):
         """Apply the post-sim-step part of an environment step, i.e. grab observations and return the step results."""
         # Grab observations
-        obs, obs_info = self.get_obs(include_visual_obs=include_visual_obs)
+        stage = "observation_read_visual" if include_visual_obs else "observation_read_nonvisual"
+        with og.sim.measure_stage(stage):
+            obs, obs_info = self.get_obs(include_visual_obs=include_visual_obs)
 
         # Step the scene graph builder if necessary
         if self._scene_graph_builder is not None:
-            self._scene_graph_builder.step(self.scene)
+            with og.sim.measure_stage("scene_graph_update"):
+                self._scene_graph_builder.step(self.scene)
 
         # Grab reward, done, and info, and populate with internal info
-        reward, done, info = self.task.step(self, action)
+        with og.sim.measure_stage("task_step"):
+            reward, done, info = self.task.step(self, action)
         self._populate_info(info)
         info["obs_info"] = obs_info
 

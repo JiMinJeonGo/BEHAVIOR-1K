@@ -204,7 +204,7 @@ class VisionSensor(BaseSensor):
 
         resolution = (self._load_config["image_width"], self._load_config["image_height"])
         self._image_width, self._image_height = resolution
-        with og.sim.editing_usd():
+        with og.sim.measure_stage("camera_render_product_create"), og.sim.editing_usd():
             self._render_product = lazy.omni.replicator.core.create.render_product(self.prim_path, resolution)
 
         # Create a new viewport to link to this camera or link to a pre-existing one
@@ -273,7 +273,8 @@ class VisionSensor(BaseSensor):
         self._annotators = {modality: None for modality in self._modalities}
 
         # Initialize sensors
-        self.initialize_sensors(names=self._modalities)
+        with og.sim.measure_stage("camera_annotator_initialize"):
+            self.initialize_sensors(names=self._modalities)
         og.sim.request_sensor_warmup()
 
     def initialize_sensors(self, names):

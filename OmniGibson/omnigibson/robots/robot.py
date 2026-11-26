@@ -512,7 +512,8 @@ class Robot(USDObject, GymObservable):
 
     def _post_load(self):
         # Run super post load first
-        super()._post_load()
+        with og.sim.measure_stage("robot_body_load"):
+            super()._post_load()
 
         # For controllable objects, we disable gravity of all links that are not fixed to the base link.
         # This is because we cannot accurately apply gravity compensation in the absence of a working
@@ -532,7 +533,8 @@ class Robot(USDObject, GymObservable):
             self.links[link_name].disable_gravity()
 
         # Load the sensors
-        self._load_sensors()
+        with og.sim.measure_stage("robot_sensor_load"):
+            self._load_sensors()
 
         if self.is_holonomic_base:
             self._world_base_fixed_joint_prim = lazy.isaacsim.core.utils.prims.get_prim_at_path(

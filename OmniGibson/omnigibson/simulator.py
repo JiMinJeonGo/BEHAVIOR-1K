@@ -72,16 +72,17 @@ m.KIT_FILES = {
 }
 
 
-def with_profiler(name):
+def with_profiler(name, stage):
     def decorator(fn):
         @functools.wraps(fn)
         def wrapper(self, *args, **kwargs):
             profiler = getattr(self, name)
-            profiler.enable()
-            try:
-                return fn(self, *args, **kwargs)
-            finally:
-                profiler.disable()
+            with self.measure_stage(stage):
+                profiler.enable()
+                try:
+                    return fn(self, *args, **kwargs)
+                finally:
+                    profiler.disable()
 
         return wrapper
 
@@ -453,6 +454,7 @@ def _launch_simulator(*args, **kwargs):
             self._camera_mover = None
             self._render_on_step = True
             self._pending_sensor_warmup = None
+            self._stage_timer = nullcontext
             self.currently_stepping = (
                 False  # Whether we are currently in a physics step lifecycle, including pre-and-post-step callbacks.
             )
@@ -1162,19 +1164,36 @@ def _launch_simulator(*args, **kwargs):
 
         # ---- End proxy properties/methods ----
 
-        def render(self):
-            self._check_usd_guard()
-            self._in_sim_lifecycle += 1
+        @contextlib.contextmanager
+        def timing_scope(self, stage_timer):
+            """Route simulation stage measurements to a caller-owned timer."""
+            previous = self._stage_timer
+            self._stage_timer = stage_timer
             try:
-                self._sim_context.render()
+                yield
             finally:
-                self._in_sim_lifecycle -= 1
+                self._stage_timer = previous
+
+        def measure_stage(self, stage_name):
+            """Measure a simulation operation within the active timing scope."""
+            return self._stage_timer(stage_name)
+
+        def render(self):
+            with self.measure_stage("render"):
+                self._check_usd_guard()
+                self._in_sim_lifecycle += 1
+                try:
+                    self._sim_context.render()
+                finally:
+                    self._in_sim_lifecycle -= 1
 
         def request_sensor_warmup(self, frames=4):
             """Propagate camera or annotator changes, sharing renders within a batch."""
             if self._pending_sensor_warmup is None:
-                for _ in range(frames):
-                    self.render()
+                if frames:
+                    with self.measure_stage("sensor_warmup"):
+                        for _ in range(frames):
+                            self.render()
             else:
                 self._pending_sensor_warmup = max(self._pending_sensor_warmup, frames)
 
@@ -1183,8 +1202,9 @@ def _launch_simulator(*args, **kwargs):
             frames = self._pending_sensor_warmup
             if frames:
                 self._pending_sensor_warmup = 0
-                for _ in range(frames):
-                    self.render()
+                with self.measure_stage("sensor_warmup"):
+                    for _ in range(frames):
+                        self.render()
 
         @contextlib.contextmanager
         def batch_sensor_warmup(self):
@@ -1254,7 +1274,7 @@ def _launch_simulator(*args, **kwargs):
             RigidContactAPI.initialize_view()
             ControllableObjectViewAPI.initialize_view()
 
-        @with_profiler(name="_non_physics_step_profiler")
+        @with_profiler(name="_non_physics_step_profiler", stage="non_physics_step")
         def _non_physics_step(self, scope_for_scene=nullcontext):
             """
             Complete any non-physics steps such as state updates.
@@ -1266,7 +1286,8 @@ def _launch_simulator(*args, **kwargs):
             # If we're playing we, also run additional logic
             if self.is_playing():
                 # Update persistent rigid contact caches from the latest step
-                RigidContactAPI.update_contact_cache()
+                with self.measure_stage("contact_cache"):
+                    RigidContactAPI.update_contact_cache()
 
                 # Check to see if any objects should be initialized (only done IF we're playing)
                 n_objects_to_initialize = len(self._objects_to_initialize)
@@ -1298,37 +1319,41 @@ def _launch_simulator(*args, **kwargs):
                                 scene.transition_rule_api.refresh_all_rules()
 
                 # Update any system-related state
-                for scene in self.scenes:
-                    with scope_for_scene(scene):
-                        for system in scene.active_systems.values():
-                            system.update()
+                with self.measure_stage("system_update"):
+                    for scene in self.scenes:
+                        with scope_for_scene(scene):
+                            for system in scene.active_systems.values():
+                                system.update()
 
                 # Propagate states if the feature is enabled
                 if gm.ENABLE_OBJECT_STATES:
                     # Step the object states in global topological order (if the scene exists)
-                    for state_type in self.object_state_types_requiring_update:
-                        if issubclass(state_type, GlobalUpdateStateMixin):
-                            state_type.global_update()
-                        if issubclass(state_type, UpdateStateMixin):
-                            for scene in self.scenes:
-                                with scope_for_scene(scene):
-                                    for obj in scene.get_objects_with_state(state_type):
-                                        # Update the state (object should already be initialized since
-                                        # this step will only occur after objects are initialized and sim
-                                        # is playing
-                                        obj.states[state_type].update()
+                    with self.measure_stage("object_state_update"):
+                        for state_type in self.object_state_types_requiring_update:
+                            if issubclass(state_type, GlobalUpdateStateMixin):
+                                state_type.global_update()
+                            if issubclass(state_type, UpdateStateMixin):
+                                for scene in self.scenes:
+                                    with scope_for_scene(scene):
+                                        for obj in scene.get_objects_with_state(state_type):
+                                            # Update the state (object should already be initialized since
+                                            # this step will only occur after objects are initialized and sim
+                                            # is playing
+                                            obj.states[state_type].update()
 
-                    for scene in self.scenes:
-                        for obj in scene.objects:
-                            # Only update visuals for objects that have been initialized so far
-                            if obj.initialized:
-                                obj.update_visuals()
+                    with self.measure_stage("object_visual_update"):
+                        for scene in self.scenes:
+                            for obj in scene.objects:
+                                # Only update visuals for objects that have been initialized so far
+                                if obj.initialized:
+                                    obj.update_visuals()
 
                 # Possibly run transition rule step
                 if gm.ENABLE_TRANSITION_RULES:
-                    for scene in self.scenes:
-                        with scope_for_scene(scene):
-                            scene.transition_rule_api.step()
+                    with self.measure_stage("transition_rules"):
+                        for scene in self.scenes:
+                            with scope_for_scene(scene):
+                                scene.transition_rule_api.step()
 
         def play(self, *, scope_for_scene=nullcontext):
             if not self.is_playing():
@@ -1418,7 +1443,7 @@ def _launch_simulator(*args, **kwargs):
             assert n_physics_timesteps_per_render.is_integer(), "render_timestep must be a multiple of physics_timestep"
             return int(n_physics_timesteps_per_render)
 
-        @with_profiler(name="_step_profiler")
+        @with_profiler(name="_step_profiler", stage="simulator_step")
         def step(self, *, scope_for_scene=nullcontext):
             """
             Step the simulation at self.get_sim_step_dt() rate
@@ -1441,14 +1466,15 @@ def _launch_simulator(*args, **kwargs):
 
             self._in_sim_lifecycle += 1
             try:
-                for _ in range(self._n_steps_per_loop):
-                    if render:
-                        self._sim_context.step(render=True)
-                        self._report_step_exceptions()
-                    else:
-                        for i in range(self.n_physics_timesteps_per_render):
-                            self._sim_context.step(render=False)
+                with self.measure_stage("engine_step_with_render" if render else "engine_step_without_render"):
+                    for _ in range(self._n_steps_per_loop):
+                        if render:
+                            self._sim_context.step(render=True)
                             self._report_step_exceptions()
+                        else:
+                            for i in range(self.n_physics_timesteps_per_render):
+                                self._sim_context.step(render=False)
+                                self._report_step_exceptions()
             finally:
                 self._in_sim_lifecycle -= 1
 
@@ -1477,7 +1503,7 @@ def _launch_simulator(*args, **kwargs):
             # We normally do this in _non_physics_step, but step_physics bypasses that so we do it here.
             RigidContactAPI.update_contact_cache()
 
-        @with_profiler(name="_pre_physics_step_profiler")
+        @with_profiler(name="_pre_physics_step_profiler", stage="pre_physics_step")
         def _on_pre_physics_step(self):
             try:
                 # Make it possible to identify that we are currently within a step
@@ -1503,7 +1529,7 @@ def _launch_simulator(*args, **kwargs):
                 self.pre_step_exception = e
                 raise
 
-        @with_profiler(name="_post_physics_step_profiler")
+        @with_profiler(name="_post_physics_step_profiler", stage="post_physics_step")
         def _on_post_physics_step(self):
             try:
                 self.currently_in_isaac_step = False
@@ -1658,7 +1684,8 @@ def _launch_simulator(*args, **kwargs):
             finally:
                 self._editing_usd = False
                 self._editing_usd_caller = None
-                self.usdrt_stage.SynchronizeToFabric()
+                with self.measure_stage("fabric_sync"):
+                    self.usdrt_stage.SynchronizeToFabric()
 
         def _enable_usd_guard(self):
             """Enable the guard that detects USD edits outside editing_usd() context."""
