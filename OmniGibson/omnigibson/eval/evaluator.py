@@ -389,6 +389,9 @@ class Evaluator:
 
     def reset(self) -> None:
         obs = self.env.reset()[0]
+        max_force_n = self.robot_eval_config.get("base_translation_max_force_n")
+        if max_force_n is not None:
+            self.robot.set_base_translation_max_force(max_force_n)
         self._reset_light_synchronizer()
         obs = self._sync_lights_and_get_obs(obs)
         self.obs = self._preprocess_obs(obs)

@@ -1,6 +1,7 @@
 model: r1pro
 name: robot_r1
 eval:
+  base_translation_max_force_n: 2000.0
   camera_sensor_names:
     left_wrist: robot_r1:left_realsense_link:Camera:0
     right_wrist: robot_r1:right_realsense_link:Camera:0

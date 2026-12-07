@@ -3896,6 +3896,17 @@ class Robot(USDObject, GymObservable):
         base_group_key = self._controllers["base"][0]
         return th.arange(action_start_idx, action_start_idx + ControllerView.get_command_dim(base_group_key))
 
+    def set_base_translation_max_force(self, max_force_n: float) -> None:
+        """Set the holonomic base x and y prismatic drive force limits in newtons."""
+        if not self.is_holonomic_base:
+            raise ValueError(f"Base translation force limits require a holonomic base, got {self.model}")
+        if isinstance(max_force_n, bool) or not isinstance(max_force_n, (int, float)):
+            raise TypeError("base_translation_max_force_n must be a number")
+        if not math.isfinite(max_force_n) or max_force_n <= 0:
+            raise ValueError("base_translation_max_force_n must be positive and finite")
+        for joint_name in ("base_footprint_x_joint", "base_footprint_y_joint"):
+            self.joints[joint_name].max_effort = max_force_n
+
     @property
     def base_joint_names(self):
         """
