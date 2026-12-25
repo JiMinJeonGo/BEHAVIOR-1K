@@ -16,6 +16,8 @@ from omnigibson.utils.usd_utils import get_world_pose_with_scale, get_world_pose
 # Create module logger
 logger = create_module_logger(module_name=__name__)
 
+_STANDARD_XFORM_OPS = ("xformOp:translate", "xformOp:orient", "xformOp:scale")
+
 
 class XFormPrim(BasePrim):
     """
@@ -98,7 +100,33 @@ class XFormPrim(BasePrim):
         # Remove the prim
         super().remove()
 
+    def _has_standard_xform_properties(self):
+        """Check for a complete static translate, orient and scale stack."""
+        order = self.prim.GetAttribute("xformOpOrder")
+        if not order or tuple(order.Get() or ()) != _STANDARD_XFORM_OPS or order.GetNumTimeSamples():
+            return False
+        if len(self.prim.GetPropertiesInNamespace("xformOp")) != len(_STANDARD_XFORM_OPS):
+            return False
+
+        attributes = [self.prim.GetAttribute(name) for name in _STANDARD_XFORM_OPS]
+        if any(not attr or attr.GetNumTimeSamples() for attr in attributes):
+            return False
+
+        translation, orientation, scale = (attr.Get() for attr in attributes)
+        gf = lazy.pxr.Gf
+        return (
+            isinstance(translation, gf.Vec3d)
+            and isinstance(orientation, gf.Quatd)
+            and isinstance(scale, gf.Vec3d)
+            and all(math.isfinite(value) for value in translation)
+            and math.isclose(orientation.GetLength(), 1.0, abs_tol=1e-5)
+            and all(0.0 < value < math.inf for value in scale)
+        )
+
     def _set_xform_properties(self):
+        if og.sim.is_stopped() and self._has_standard_xform_properties():
+            return
+
         current_position, current_orientation = self.get_position_orientation()
         properties_to_remove = [
             "xformOp:rotateX",
