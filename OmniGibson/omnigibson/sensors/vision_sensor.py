@@ -195,6 +195,18 @@ class VisionSensor(BaseSensor):
                 lazy.isaacsim.core.utils.stage.get_current_stage(), self.prim_path
             ).GetPrim()
 
+    def _configure_camera_prim(self):
+        """Set camera optics before the render product reads them on its first frame."""
+        config = self._load_config
+        camera = lazy.pxr.UsdGeom.Camera(self.prim)
+        with og.sim.editing_usd():
+            camera.GetFocalLengthAttr().Set(config["focal_length"])
+            camera.GetFocusDistanceAttr().Set(config["focus_distance"])
+            camera.GetFStopAttr().Set(config["fstop"])
+            camera.GetHorizontalApertureAttr().Set(config["horizontal_aperture"])
+            camera.GetClippingRangeAttr().Set(lazy.pxr.Gf.Vec2f(*config["clipping_range"]))
+            camera.MakeVisible()
+
     def _post_load(self):
         # run super first
         super()._post_load()
@@ -202,14 +214,18 @@ class VisionSensor(BaseSensor):
         # Add this sensor to the list of global sensors
         self.SENSORS[self.prim_path] = self
 
+        viewport_name = self._load_config["viewport_name"]
+        should_create_viewport = viewport_name is not None or not gm.HEADLESS
+        configure_before_render = not should_create_viewport and og.sim.is_stopped()
+        if configure_before_render:
+            self._configure_camera_prim()
+
         resolution = (self._load_config["image_width"], self._load_config["image_height"])
         self._image_width, self._image_height = resolution
         with og.sim.measure_stage("camera_render_product_create"), og.sim.editing_usd():
             self._render_product = lazy.omni.replicator.core.create.render_product(self.prim_path, resolution)
 
         # Create a new viewport to link to this camera or link to a pre-existing one
-        viewport_name = self._load_config["viewport_name"]
-        should_create_viewport = viewport_name is not None or not gm.HEADLESS
         viewport = None
         if should_create_viewport and viewport_name is not None:
             vp_names_to_handles = {vp.name: vp for vp in lazy.omni.kit.viewport.window.get_viewport_window_instances()}
@@ -257,12 +273,12 @@ class VisionSensor(BaseSensor):
             # Set the viewer size (requires taking one render step afterwards)
             self._viewport.viewport_api.set_texture_resolution(resolution)
 
-        # Also update relevant camera params from load config
-        self.focal_length = self._load_config["focal_length"]
-        self.focus_distance = self._load_config["focus_distance"]
-        self.fstop = self._load_config["fstop"]
-        self.horizontal_aperture = self._load_config["horizontal_aperture"]
-        self.clipping_range = self._load_config["clipping_range"]
+        if not configure_before_render:
+            self.focal_length = self._load_config["focal_length"]
+            self.focus_distance = self._load_config["focus_distance"]
+            self.fstop = self._load_config["fstop"]
+            self.horizontal_aperture = self._load_config["horizontal_aperture"]
+            self.clipping_range = self._load_config["clipping_range"]
 
         og.sim.request_sensor_warmup()
 
