@@ -217,7 +217,7 @@ class RigidPrim(XFormPrim):
                 mesh.purpose = "guide"
                 self._collision_meshes[mesh_name] = mesh
 
-                volume, com = get_mesh_volume_and_com(mesh.prim)
+                volume, com = mesh.get_local_volume_and_com()
                 # We need to transform the volume and CoM from the mesh's local frame to the link's local frame
                 local_pos, local_orn = mesh.get_position_orientation(frame="parent")
                 vols.append(volume * th.prod(mesh.scale))

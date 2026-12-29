@@ -2038,6 +2038,23 @@ def create_mesh_prim_with_default_xform(primitive_type, prim_path, u_patches=Non
         lazy.carb.settings.get_settings().set(evaluator.SETTING_OBJECT_HALF_SCALE, hs_backup)
 
 
+def triangulate_mesh_faces(mesh_prim):
+    """Fan-triangulate USD polygons in authored corner order, preserving the original winding."""
+    counts = np.asarray(mesh_prim.GetAttribute("faceVertexCounts").Get(), dtype=np.int64)
+    indices = np.array(mesh_prim.GetAttribute("faceVertexIndices").Get(), dtype=np.int32)
+    if counts.size and np.all(counts == 3):
+        return indices.reshape(-1, 3)
+
+    triangles_per_face = np.maximum(counts - 2, 0)
+    first = np.repeat(counts.cumsum() - counts, triangles_per_face)
+    if not first.size:
+        return np.empty(0, dtype=np.int32)
+    triangle_starts = triangles_per_face.cumsum() - triangles_per_face
+    offsets = np.arange(first.size) - np.repeat(triangle_starts, triangles_per_face)
+    second = first + 1 + offsets
+    return indices[np.stack((first, second, second + 1), axis=1)]
+
+
 def mesh_prim_mesh_to_trimesh_mesh(mesh_prim, include_normals=True, include_texcoord=True):
     """
     Generates trimesh mesh from @mesh_prim if mesh_type is "Mesh"
@@ -2053,18 +2070,8 @@ def mesh_prim_mesh_to_trimesh_mesh(mesh_prim, include_normals=True, include_texc
     """
     mesh_type = mesh_prim.GetPrimTypeInfo().GetTypeName()
     assert mesh_type == "Mesh", f"Expected mesh prim to have type Mesh, got {mesh_type}"
-    face_vertex_counts = vtarray_to_torch(mesh_prim.GetAttribute("faceVertexCounts").Get(), dtype=th.int)
     vertices = vtarray_to_torch(mesh_prim.GetAttribute("points").Get())
-    face_indices = vtarray_to_torch(mesh_prim.GetAttribute("faceVertexIndices").Get(), dtype=th.int)
-
-    faces = []
-    i = 0
-    for count in face_vertex_counts:
-        for j in range(count - 2):
-            faces.append([face_indices[i], face_indices[i + j + 1], face_indices[i + j + 2]])
-        i += count
-
-    kwargs = dict(vertices=vertices, faces=faces)
+    kwargs = dict(vertices=vertices, faces=triangulate_mesh_faces(mesh_prim))
 
     if include_normals:
         kwargs["vertex_normals"] = vtarray_to_torch(mesh_prim.GetAttribute("normals").Get())

@@ -455,7 +455,8 @@ def _launch_simulator(*args, **kwargs):
             self._render_on_step = True
             self._pending_sensor_warmup = None
             self._stage_timer = nullcontext
-            self._prepared_robot_assets = {}
+            self._prepared_usd_assets = {}
+            self._collision_mesh_properties = {}
             self.currently_stepping = (
                 False  # Whether we are currently in a physics step lifecycle, including pre-and-post-step callbacks.
             )
@@ -2063,7 +2064,8 @@ def _launch_simulator(*args, **kwargs):
 
             # Clear all controller groups so robots re-register on next load
             ControllerView.clear()
-            self._prepared_robot_assets.clear()
+            self._prepared_usd_assets.clear()
+            self._collision_mesh_properties.clear()
 
             # Disable the USD guard - we don't care anymore
             self._disable_usd_guard()

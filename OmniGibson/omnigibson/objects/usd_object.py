@@ -4,6 +4,7 @@ import tempfile
 from abc import ABCMeta
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
 from functools import cached_property
 from typing import Literal
 
@@ -72,6 +73,19 @@ m.FIRE_EMITTER_HEIGHT_RATIO = 0.4  # z-height of generated fire relative to its 
 
 # Counter that assigns each flow emitter a unique layer number so emitters don't interfere.
 _EMITTER_LAYER_COUNTER = 1
+
+
+@dataclass(frozen=True)
+class _PreparedUsdAsset:
+    usd_path: str
+    scale: tuple[float, float, float] | None
+    kinematic_only: bool
+
+
+def _xyz_tuple(value):
+    if value is None:
+        return None
+    return tuple(th.as_tensor(value, dtype=th.float32).expand(3).tolist())
 
 
 class USDObject(EntityPrim, Registerable, metaclass=ABCMeta):
@@ -195,19 +209,50 @@ class USDObject(EntityPrim, Registerable, metaclass=ABCMeta):
         # Update init info for this
         self._init_info["args"]["name"] = self.name
 
-    def _prepare_to_load(self):
-        """Prepare to load the USD by decrypting, correcting paths, checking hashes, and
-        pre-applying ArticulationRootAPI at the correct location."""
-        usd_path = self._usd_path
+    @cached_property
+    def _usd_preparation_parameters(self):
+        """Capture the requested settings before prebuild resolves scale and kinematic_only."""
+        config = self._load_config
+        return (
+            type(self),
+            self._usd_path,
+            self._encrypted,
+            self.fixed_base,
+            _xyz_tuple(config["scale"]),
+            _xyz_tuple(config.get("bounding_box")),
+            config["kinematic_only"],
+            config["self_collisions"],
+        )
 
+    def _prepare_to_load(self):
+        """Reuse the prepared USD across scenes and restore each object's resolved settings."""
+        source_path = self._usd_path.replace(".usd", ".encrypted.usd") if self._encrypted else self._usd_path
+        self.check_hash(source_path)
+        if og.sim is None:
+            return self._prepare_usd_asset(source_path)
+
+        cache = og.sim._prepared_usd_assets
+        parameters = self._usd_preparation_parameters
+        asset = cache.get(parameters)
+        config = self._load_config
+        if asset is None or not os.path.isfile(asset.usd_path):
+            with og.sim.measure_stage("usd_asset_build"):
+                path = self._prepare_usd_asset(source_path)
+            cache[parameters] = _PreparedUsdAsset(path, _xyz_tuple(config["scale"]), config["kinematic_only"])
+            return path
+
+        config["scale"] = None if asset.scale is None else th.tensor(asset.scale, dtype=th.float32)
+        config["kinematic_only"] = asset.kinematic_only
+        return asset.usd_path
+
+    def _prepare_usd_asset(self, source_path):
+        """Resolve asset references and author the articulation root on a private USD stage."""
+        usd_path = source_path
         if self._encrypted:
-            # Create a temporary file to store the decrytped asset, load it, and then delete it
-            encrypted_filename = self._usd_path.replace(".usd", ".encrypted.usd")
-            self.check_hash(encrypted_filename)
             basename = os.path.basename(self._usd_path)
             tempdir_path = tempfile.mkdtemp(basename, dir=og.tempdir)
             usd_path = os.path.join(tempdir_path, f"{basename}.usd")
-            decrypt_file(encrypted_filename, usd_path)
+            decrypt_file(source_path, usd_path)
 
             # Update the paths of all assets to be the absolute path. This is important because the
             # relative paths are relative to the encrypted file and not the decrypted file in the
@@ -218,17 +263,13 @@ class USDObject(EntityPrim, Registerable, metaclass=ABCMeta):
                 if ".mdl" in asset_path:
                     # MDL paths are searched for in a different search space, so we don't modify them
                     return asset_path
-                return os.path.join(os.path.dirname(encrypted_filename), asset_path)
+                return os.path.join(os.path.dirname(source_path), asset_path)
 
             lazy.pxr.UsdUtils.ModifyAssetPaths(side_stage.GetRootLayer(), _update_path)
             side_stage.Save()
             del side_stage
-        else:
-            self.check_hash(usd_path)
 
-        usd_path = self._preapply_articulation_root(usd_path)
-
-        return usd_path
+        return self._preapply_articulation_root(usd_path)
 
     def _get_preapply_scale(self, default_prim):
         """
@@ -349,9 +390,7 @@ class USDObject(EntityPrim, Registerable, metaclass=ABCMeta):
             return add_asset_to_stage(asset_path=self._prepared_usd_path, prim_path=self.prim_path)
 
     def load(self, scene):
-        # Always run _prepare_to_load (which calls _preapply_articulation_root) so that
-        # _load_config["kinematic_only"] and _load_config["scale"] are set correctly before
-        # _post_load runs, even when the prim already exists in the stage (e.g. from prebuild).
+        # Prebuilt prims also need their resolved scale and kinematic settings.
         with og.sim.measure_stage("usd_asset_prepare"):
             self._prepared_usd_path = self._prepare_to_load()
         prim = super().load(scene)

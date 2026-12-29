@@ -15,10 +15,22 @@ import omnigibson.utils.transform_utils as T
 from omnigibson.prims.xform_prim import XFormPrim
 from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.ui_utils import create_module_logger
-from omnigibson.utils.usd_utils import mesh_prim_shape_to_trimesh_mesh
+from omnigibson.utils.usd_utils import (
+    get_mesh_volume_and_com,
+    mesh_prim_shape_to_trimesh_mesh,
+    triangulate_mesh_faces,
+)
 
 # Create module logger
 log = create_module_logger(module_name=__name__)
+
+_GEOMETRY_ATTRIBUTES = {
+    "Mesh": ("points", "faceVertexCounts", "faceVertexIndices"),
+    "Sphere": ("radius",),
+    "Cube": ("size",),
+    "Cylinder": ("radius", "height"),
+    "Cone": ("radius", "height"),
+}
 
 
 class GeomPrim(XFormPrim):
@@ -155,18 +167,24 @@ class GeomPrim(XFormPrim):
             log.warning(f"Geom {self.prim_path} is not a mesh, returning None for faces.")
             return None
 
-        face_vertex_counts = vtarray_to_torch(mesh.GetAttribute("faceVertexCounts").Get(), dtype=th.int)
-        face_indices = vtarray_to_torch(mesh.GetAttribute("faceVertexIndices").Get(), dtype=th.int)
+        return th.from_numpy(triangulate_mesh_faces(mesh))
 
-        faces = []
-        i = 0
-        for count in face_vertex_counts:
-            for j in range(count - 2):
-                faces.append([face_indices[i], face_indices[i + j + 1], face_indices[i + j + 2]])
-            i += count
-        faces = th.tensor(faces, dtype=th.int)
+    def get_local_volume_and_com(self):
+        """Reuse local collision properties across copies of a scene, including per-prim geometry overrides."""
+        attributes = _GEOMETRY_ATTRIBUTES.get(self._mesh_type)
+        if attributes is None:
+            return get_mesh_volume_and_com(self.prim)
 
-        return faces
+        geometry = tuple(self.get_attribute(name) for name in attributes)
+        cache = og.sim._collision_mesh_properties
+        key = (self._mesh_type, self._relative_prim_path)
+        cached = cache.get(key)
+        if cached is None or cached[0] != geometry:
+            volume, center = get_mesh_volume_and_com(self.prim)
+            cache[key] = (geometry, volume, center)
+        else:
+            _, volume, center = cached
+        return volume, center.clone()
 
     @cached_property
     def delaunay_triangulation(self):
