@@ -386,13 +386,15 @@ class RigidDynamicPrim(RigidPrim):
         # Call super first
         super()._load_state(state=state)
 
-        # Set velocities
-        self.set_linear_velocity(
-            state["lin_vel"] if isinstance(state["lin_vel"], th.Tensor) else th.tensor(state["lin_vel"])
-        )
-        self.set_angular_velocity(
-            state["ang_vel"] if isinstance(state["ang_vel"], th.Tensor) else th.tensor(state["ang_vel"])
-        )
+        linear_velocity = th.as_tensor(state["lin_vel"])
+        angular_velocity = th.as_tensor(state["ang_vel"])
+        if self._rigid_prim_view.is_physics_handle_valid():
+            # The live PhysX view accepts both velocities in a single write without editing USD.
+            velocities = th.cat((linear_velocity, angular_velocity))
+            self._rigid_prim_view.set_velocities(velocities.unsqueeze(0))
+        else:
+            self.set_linear_velocity(linear_velocity)
+            self.set_angular_velocity(angular_velocity)
 
     def serialize(self, state):
         # Run super first
