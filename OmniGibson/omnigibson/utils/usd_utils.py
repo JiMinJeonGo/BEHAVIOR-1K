@@ -515,45 +515,31 @@ class RigidContactAPIImpl:
             net_force_awake = th.any(all_net_forces != 0, dim=-1)  # (N, R)
             per_step_awake[:, row_to_rigid] = per_step_awake[:, row_to_rigid] | net_force_awake
 
-            # Now we compute the last physics step that the body was awake. We need to do this because we want to use the
-            # data for all the indices where the object is not asleep.
-            body_step_indices = th.arange(N, dtype=th.long).unsqueeze(1).expand_as(per_step_awake)
-            last_awake_body_step = (
-                th.where(per_step_awake, body_step_indices, th.tensor(-1, dtype=th.long)).max(dim=0).values
-            )  # (num_bodies,)
-
-            # For each step, compute the rows that are awake
-            per_step_row_awake = per_step_awake[:, row_to_rigid]  # (N, R)
-
-            # For each step, compute the columns that are awake
+            # A pair is awake whenever either body is awake. Kinematic-only columns have no body index.
             col_to_rigid = self._CONTACT_MATRIX_COLS_TO_RIGID_BODY_ROWS[scene_idx]
             valid_col_mask = self._CONTACT_MATRIX_COLS_HAS_RIGID_BODY[scene_idx]
-            per_step_col_awake = th.zeros(N, len(col_to_rigid), dtype=th.bool)  # (N, C)
-            per_step_col_awake[:, valid_col_mask] = per_step_awake[:, col_to_rigid[valid_col_mask]]
+            valid_col_bodies = col_to_rigid[valid_col_mask]
+            per_step_col_awake = per_step_awake.new_zeros((N, len(col_to_rigid)))
+            per_step_col_awake[:, valid_col_mask] = per_step_awake[:, valid_col_bodies]
+            per_step_awake_pairs = per_step_awake[:, row_to_rigid, None] | per_step_col_awake[:, None, :]
 
-            # For each step, compute the pairs that are awake. This is an outer-OR of the row and column awake masks.
-            per_step_awake_pairs = per_step_row_awake[:, :, None] | per_step_col_awake[:, None, :]  # (N, R, C)
+            # The last awake step of a pair is the later of the two bodies' last awake steps.
+            steps = th.arange(N, device=per_step_awake.device)[:, None]
+            last_awake_body_step = th.where(per_step_awake, steps, -1).amax(dim=0)
+            last_awake_col_step = th.full_like(col_to_rigid, -1)
+            last_awake_col_step[valid_col_mask] = last_awake_body_step[valid_col_bodies]
+            last_awake_pair_step = th.maximum(last_awake_body_step[row_to_rigid, None], last_awake_col_step)
 
-            # What is the last step that the pair was awake?
-            pair_step_indices = th.arange(N, dtype=th.long).reshape(N, 1, 1).expand_as(per_step_awake_pairs)
-            last_awake_pair_step = (
-                th.where(per_step_awake_pairs, pair_step_indices, th.tensor(-1, dtype=th.long)).max(dim=0).values
-            )  # (R, C)
-            pair_was_awake = last_awake_pair_step >= 0  # (R, C)
+            impulse_x, impulse_y, impulse_z = all_impulses.unbind(dim=-1)
+            contacts = (impulse_x != 0) | (impulse_y != 0) | (impulse_z != 0)
+            last_contact = contacts.gather(0, last_awake_pair_step.clamp_min(0).unsqueeze(0)).squeeze(0)
+            recent_contact = (contacts & per_step_awake_pairs).any(dim=0)
 
-            # "Current" contact matrix: impulses from the last awake step per pair.
-            # Pairs that were never awake retain their previous value.
-            awake_rc = th.where(pair_was_awake)
-            awake_pair_steps = last_awake_pair_step[pair_was_awake]
-            last_awake_impulses = all_impulses[awake_pair_steps, awake_rc[0], awake_rc[1]]  # (num_awake, 3)
-            self._CURRENT_CONTACT_MATRIX[scene_idx][pair_was_awake] = th.any(last_awake_impulses != 0, dim=-1)
-
-            # "Recent" contact matrix: any contact across awake steps for awake pairs,
-            # or the (now-updated) current contact value for non-awake pairs.
-            any_contact_per_step = th.any(all_impulses != 0, dim=-1)  # (N, R, C)
-            any_awake_contact = th.any(any_contact_per_step & per_step_awake_pairs, dim=0)  # (R, C)
-            self._CONTACT_MATRIX[scene_idx][pair_was_awake] = any_awake_contact[pair_was_awake]
-            self._CONTACT_MATRIX[scene_idx][~pair_was_awake] = self._CURRENT_CONTACT_MATRIX[scene_idx][~pair_was_awake]
+            # Pairs asleep throughout the interval carry their previous current contact into both caches.
+            pair_was_awake = last_awake_pair_step >= 0
+            current = self._CURRENT_CONTACT_MATRIX[scene_idx]
+            th.where(pair_was_awake, last_contact, current, out=current)
+            th.where(pair_was_awake, recent_contact, current, out=self._CONTACT_MATRIX[scene_idx])
 
             # Update body transforms from each body's last awake step
             awake_body_indices = th.where(last_awake_body_step >= 0)[0]
