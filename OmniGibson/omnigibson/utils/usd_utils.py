@@ -261,15 +261,19 @@ class RigidContactAPIImpl:
         # Cached body transforms used for change detection. Shape: (N, 7) [pos(3), quat(4)]
         self._BODY_TRANSFORMS = dict()
 
-        # Accumulated impulse matrices and transforms from individual physics steps,
-        # collected between consecutive update_contact_cache calls.
-        self._PENDING_IMPULSES = dict()
+        # Per-physics-step contact masks, transforms, and net forces awaiting the next cache update.
+        self._PENDING_CONTACT_MASKS = dict()
         self._PENDING_TRANSFORMS = dict()
         self._PENDING_NET_FORCES = dict()
 
         # Position / orientation tolerances for deciding whether a pair should be updated
         self._POS_EPS = 1e-6
         self._ORI_EPS = 1e-4
+
+    @staticmethod
+    def _contact_mask_from_impulses(impulses):
+        impulse_x, impulse_y, impulse_z = impulses.unbind(dim=-1)
+        return (impulse_x != 0) | (impulse_y != 0) | (impulse_z != 0)
 
     @classmethod
     def get_body_filters(cls):
@@ -399,7 +403,7 @@ class RigidContactAPIImpl:
                 # for newly added bodies), then overwrite with previously cached values for
                 # every pair of bodies that already existed before the rebuild.
                 initial_impulses = self._CONTACT_VIEW[scene_idx].get_contact_force_matrix(dt=1.0)
-                initial_contacts = th.any(initial_impulses != 0, dim=-1)
+                initial_contacts = self._contact_mask_from_impulses(initial_impulses)
                 self._CONTACT_MATRIX[scene_idx] = initial_contacts.clone()
                 self._CURRENT_CONTACT_MATRIX[scene_idx] = initial_contacts.clone()
 
@@ -407,7 +411,7 @@ class RigidContactAPIImpl:
                 # Note that existing data in these lists will be lost when the view is rebuilt.
                 # TODO: Assert here that this is not happening during a physics step, and that these buffers are empty.
                 # This TODO can be accomplished after the follow-up PR removes RigidContactAPI use in assisted grasping.
-                self._PENDING_IMPULSES[scene_idx] = []
+                self._PENDING_CONTACT_MASKS[scene_idx] = []
                 self._PENDING_TRANSFORMS[scene_idx] = []
                 self._PENDING_NET_FORCES[scene_idx] = []
 
@@ -438,12 +442,7 @@ class RigidContactAPIImpl:
                         )
 
     def add_contacts_from_physics_step(self):
-        """
-        Fetches contact impulse matrices and body transforms from the current physics step
-        and appends them to pending lists. Should be called by the simulator after every
-        individual physics step. The accumulated data is later processed in bulk by
-        update_contact_cache.
-        """
+        """Record contact masks and the inputs for sleep detection after each physics step."""
         assert og.sim.currently_stepping, "add_contacts_from_physics_step must be called during a physics step"
 
         for scene_idx in list(self._CONTACT_VIEW.keys()):
@@ -462,9 +461,8 @@ class RigidContactAPIImpl:
             # Get the body transforms for this scene
             transforms = self._RIGID_BODY_VIEW[scene_idx].get_transforms()
 
-            # Append the data to the pending lists. Note that we have to clone these matrices because
-            # the view actually reuses the buffer.
-            self._PENDING_IMPULSES[scene_idx].append(impulses.clone())
+            # PhysX reuses its buffers. The contact mask owns its data, so only transforms and forces need copies.
+            self._PENDING_CONTACT_MASKS[scene_idx].append(self._contact_mask_from_impulses(impulses))
             self._PENDING_TRANSFORMS[scene_idx].append(transforms.clone())
             self._PENDING_NET_FORCES[scene_idx].append(net_forces.clone())
 
@@ -480,17 +478,16 @@ class RigidContactAPIImpl:
         """
         for scene_idx in list(self._CONTACT_VIEW.keys()):
             # Get the pending data for this scene
-            pending_impulses = self._PENDING_IMPULSES[scene_idx]
+            pending_contact_masks = self._PENDING_CONTACT_MASKS[scene_idx]
             pending_transforms = self._PENDING_TRANSFORMS[scene_idx]
             pending_net_forces = self._PENDING_NET_FORCES[scene_idx]
-            assert len(pending_impulses) == len(pending_transforms), "Number of impulses and transforms must match"
-            assert len(pending_impulses) == len(pending_net_forces), "Number of impulses and net forces must match"
-            N = len(pending_impulses)
+            N = len(pending_contact_masks)
+            assert len(pending_transforms) == N, "Number of contact masks and transforms must match"
+            assert len(pending_net_forces) == N, "Number of contact masks and net forces must match"
             if N == 0:
                 continue
 
-            # Stack the pending data for fast operations: (N, R, C, 3) and (N, num_bodies, 7)
-            all_impulses = th.stack(pending_impulses, dim=0)
+            contacts = th.stack(pending_contact_masks, dim=0)  # (N, R, C)
             all_transforms = th.stack(pending_transforms, dim=0)
             all_net_forces = th.stack(pending_net_forces, dim=0)
 
@@ -530,8 +527,6 @@ class RigidContactAPIImpl:
             last_awake_col_step[valid_col_mask] = last_awake_body_step[valid_col_bodies]
             last_awake_pair_step = th.maximum(last_awake_body_step[row_to_rigid, None], last_awake_col_step)
 
-            impulse_x, impulse_y, impulse_z = all_impulses.unbind(dim=-1)
-            contacts = (impulse_x != 0) | (impulse_y != 0) | (impulse_z != 0)
             last_contact = contacts.gather(0, last_awake_pair_step.clamp_min(0).unsqueeze(0)).squeeze(0)
             recent_contact = (contacts & per_step_awake_pairs).any(dim=0)
 
@@ -548,7 +543,7 @@ class RigidContactAPIImpl:
             ]
 
             # Clear pending data for this scene
-            self._PENDING_IMPULSES[scene_idx] = []
+            self._PENDING_CONTACT_MASKS[scene_idx] = []
             self._PENDING_TRANSFORMS[scene_idx] = []
             self._PENDING_NET_FORCES[scene_idx] = []
 
@@ -804,7 +799,7 @@ class RigidContactAPIImpl:
         self._CURRENT_CONTACT_MATRIX = dict()
         self._INDEX_MATRIX = dict()
         self._BODY_TRANSFORMS = dict()
-        self._PENDING_IMPULSES = dict()
+        self._PENDING_CONTACT_MASKS = dict()
         self._PENDING_TRANSFORMS = dict()
         self._PENDING_NET_FORCES = dict()
 
