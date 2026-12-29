@@ -213,6 +213,9 @@ class XFormPrim(BasePrim):
             frame (Literal): frame to set the pose with respect to, defaults to "world". parent frame
                 set position relative to the object parent. scene frame set position relative to the scene.
         """
+        self._set_position_orientation(position, orientation, frame)
+
+    def _set_position_orientation(self, position, orientation, frame, *, skip_if_unchanged=False):
         assert frame in ["world", "parent", "scene"], f"Invalid frame '{frame}'. Must be 'world', 'parent', or 'scene'."
 
         # If no position or no orientation are given, get the current position and orientation of the object
@@ -268,8 +271,12 @@ class XFormPrim(BasePrim):
             rotq = lazy.pxr.Gf.Quatf(*orientation)
         else:
             rotq = lazy.pxr.Gf.Quatd(*orientation)
+        translate_op = self._prim.GetAttribute("xformOp:translate")
+        if skip_if_unchanged and translate_op.Get() == position and xform_op.Get() == rotq:
+            return
+
         with og.sim.editing_usd():
-            self._prim.GetAttribute("xformOp:translate").Set(position)
+            translate_op.Set(position)
             xform_op.Set(rotq)
 
         og.sim.fabric_hierarchy.update_world_xforms()

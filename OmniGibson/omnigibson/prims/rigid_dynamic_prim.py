@@ -74,6 +74,15 @@ class RigidDynamicPrim(RigidPrim):
 
         self._rigid_prim_view.initialize(og.sim.physics_sim_view)
 
+    def set_velocities(self, linear_velocity, angular_velocity):
+        """Set both world-frame velocities in a single write when the PhysX view is live."""
+        if self._rigid_prim_view.is_physics_handle_valid():
+            velocities = th.cat((linear_velocity, angular_velocity))
+            self._rigid_prim_view.set_velocities(velocities.unsqueeze(0))
+        else:
+            self.set_linear_velocity(linear_velocity)
+            self.set_angular_velocity(angular_velocity)
+
     def set_linear_velocity(self, velocity):
         """
         Sets the linear velocity of the prim in stage.
@@ -386,15 +395,7 @@ class RigidDynamicPrim(RigidPrim):
         # Call super first
         super()._load_state(state=state)
 
-        linear_velocity = th.as_tensor(state["lin_vel"])
-        angular_velocity = th.as_tensor(state["ang_vel"])
-        if self._rigid_prim_view.is_physics_handle_valid():
-            # The live PhysX view accepts both velocities in a single write without editing USD.
-            velocities = th.cat((linear_velocity, angular_velocity))
-            self._rigid_prim_view.set_velocities(velocities.unsqueeze(0))
-        else:
-            self.set_linear_velocity(linear_velocity)
-            self.set_angular_velocity(angular_velocity)
+        self.set_velocities(th.as_tensor(state["lin_vel"]), th.as_tensor(state["ang_vel"]))
 
     def serialize(self, state):
         # Run super first

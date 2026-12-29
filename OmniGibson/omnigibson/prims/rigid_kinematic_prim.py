@@ -67,6 +67,11 @@ class RigidKinematicPrim(RigidPrim):
         # Invalidate kinematic-only object pose cache when new pose is set
         self.clear_kinematic_only_cache()
 
+    def _load_state(self, state):
+        # Compare the final local USD values after converting the recorded world pose.
+        self._set_position_orientation(state["pos"], state["ori"], "world", skip_if_unchanged=True)
+        self.clear_kinematic_only_cache()
+
     def get_position_orientation(self, frame: Literal["world", "scene"] = "world", clone=True):
         """
         Gets prim's pose with respect to the specified frame.

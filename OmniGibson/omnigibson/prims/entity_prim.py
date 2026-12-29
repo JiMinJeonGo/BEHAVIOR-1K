@@ -651,8 +651,8 @@ class EntityPrim(XFormPrim):
             with og.sim.editing_usd():
                 self._articulation_view.set_joint_position_targets(positions, joint_indices=indices)
         else:
-            with og.sim.editing_usd():
-                self._articulation_view.set_joint_positions(positions, joint_indices=indices)
+            # Instantaneous joint state writes go directly to PhysX.
+            self._articulation_view.set_joint_positions(positions, joint_indices=indices)
             og.sim.sync_physx_to_fabric()
 
     def set_joint_velocities(self, velocities, indices=None, normalized=False, drive=False):
@@ -684,8 +684,7 @@ class EntityPrim(XFormPrim):
             with og.sim.editing_usd():
                 self._articulation_view.set_joint_velocity_targets(velocities, joint_indices=indices)
         else:
-            with og.sim.editing_usd():
-                self._articulation_view.set_joint_velocities(velocities, joint_indices=indices)
+            self._articulation_view.set_joint_velocities(velocities, joint_indices=indices)
 
     def set_joint_efforts(self, efforts, indices=None, normalized=False):
         """
@@ -1518,8 +1517,12 @@ class EntityPrim(XFormPrim):
         """
         if self.kinematic_only:
             return
-        self.set_linear_velocity(velocity=th.zeros(3))
-        self.set_angular_velocity(velocity=th.zeros(3))
+        zero_velocity = th.zeros(3)
+        if isinstance(self.root_link, RigidDynamicPrim) and not self.is_driven:
+            self.root_link.set_velocities(zero_velocity, zero_velocity)
+        else:
+            self.set_linear_velocity(zero_velocity)
+            self.set_angular_velocity(zero_velocity)
         if self.initialized:
             for joint in self._joints.values():
                 joint.keep_still()
